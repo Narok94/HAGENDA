@@ -74,19 +74,23 @@ test('OAuth e ferramentas MCP com compromissos fictícios em PostgreSQL em memó
     response_type: 'code', resource, scope: 'agenda:access', state: 'estado-ficticio',
     code_challenge_method: 'S256', code_challenge: createHash('sha256').update(verifier).digest('base64url'),
   };
-  const authorize = (extra: Record<string, string>, requestOrigin = origin) => fetch(discovery.authorization_endpoint, {
-    method: 'POST', redirect: 'manual', headers: { Origin: requestOrigin },
+  const authorize = (extra: Record<string, string>, requestOrigin: string | null = origin) => fetch(discovery.authorization_endpoint, {
+    method: 'POST', redirect: 'manual', headers: requestOrigin === null ? {} : { Origin: requestOrigin },
     body: new URLSearchParams({ ...params, decision: 'allow', owner_secret: owner, ...extra }),
   });
   const form = await fetch(discovery.authorization_endpoint + '?' + new URLSearchParams(params));
+  assert.equal(form.headers.get('referrer-policy'), 'strict-origin');
   assert.match(await form.text(), /Autorizar ChatGPT no HAGENDA/);
   assert.equal((await authorize({ redirect_uri: 'https://outro.invalid' })).status, 400);
   assert.equal((await authorize({}, 'https://outro.invalid')).status, 403);
+  assert.equal((await authorize({}, 'null')).status, 403);
+  assert.equal((await authorize({}, null)).status, 403);
   const denied = await authorize({ owner_secret: 'X'.repeat(43) });
   assert.equal(new URL(denied.headers.get('location')!).searchParams.get('error'), 'access_denied');
   const granted = await authorize({});
   const redirect = new URL(granted.headers.get('location')!);
   assert.equal(granted.status, 303);
+  assert.equal(granted.headers.get('referrer-policy'), 'no-referrer');
   assert.equal(redirect.origin + redirect.pathname, callback);
   assert.equal(redirect.searchParams.get('iss'), origin);
   assert.equal(redirect.searchParams.get('state'), params.state);

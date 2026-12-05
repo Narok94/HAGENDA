@@ -124,7 +124,9 @@ export function installMcpOAuth(router: Router, getDb: () => Promise<any>) {
         client_id: CLIENT_ID, redirect_uri: REDIRECT_URI, response_type: 'code', state,
         resource: config.resource, code_challenge: fields.code_challenge, code_challenge_method: 'S256', scope: SCOPE,
       };
-      return res.type('html').send(`<!doctype html><html lang="pt-BR"><meta charset="utf-8">
+      // A native form POST sends Origin: null under no-referrer. Share only the
+      // origin on submission, and keep no-referrer on the callback redirect.
+      return res.set('Referrer-Policy', 'strict-origin').type('html').send(`<!doctype html><html lang="pt-BR"><meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <title>Autorizar ChatGPT no HAGENDA</title><main><h1>Autorizar ChatGPT no HAGENDA</h1>
         <p>Permita ao ChatGPT consultar e cadastrar compromissos na sua agenda.</p>
