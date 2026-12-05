@@ -1,4 +1,5 @@
 import type { Router } from "express";
+import type { Task } from '../src/types.js';
 import { recordCompletedOccurrences } from "./_reminders.js";
 import { localDate } from "./_reminder-policy.js";
 import { versionedWrite, expectedVersion } from './_versioned-write.js';
@@ -169,15 +170,61 @@ export function installPersistenceGuard(apiRouter: Router, getDb: () => any) {
   });
 }
 
+export async function readTasks(sql: any): Promise<Task[]> {
+  const rows = await sql`SELECT *,xmin::text AS version FROM tasks`;
+  return rows.map(taskFromRow);
+}
+
+function taskFields(task: Task & { reminderSent?: boolean }) {
+  return {
+    title: task.title, time: task.time, date: task.date, category: task.category, icon: task.icon,
+    completed: !!task.completed, priority: !!task.priority, notes: task.notes || '',
+    recurrence: task.recurrence || 'none', recurrence_day: task.recurrenceDay || '',
+    recurrence_days: JSON.stringify(task.recurrenceDays || []),
+    completed_dates: JSON.stringify(task.completedDates || []), reminder_sent: !!task.reminderSent,
+  };
+}
+
+export async function insertDistinctTask(sql: any, task: Task): Promise<Task | undefined> {
+  const fields = taskFields(task);
+  // Take the lock before the insert statement acquires its snapshot. All existing task writes
+  // participate via PostgreSQL's regular table locks, and the frontend keeps its current rules.
+  const [, rows] = await sql.transaction([
+    sql`LOCK TABLE tasks IN SHARE ROW EXCLUSIVE MODE`,
+    sql`WITH input AS (SELECT * FROM jsonb_populate_record(NULL::tasks, ${JSON.stringify({ id: task.id, ...fields })}::jsonb))
+      INSERT INTO tasks (id, title, time, date, category, icon, completed, priority, notes,
+        recurrence, recurrence_day, recurrence_days, completed_dates, reminder_sent)
+      SELECT i.id, i.title, i.time, i.date, i.category, i.icon, i.completed, i.priority, i.notes,
+        i.recurrence, i.recurrence_day, i.recurrence_days, i.completed_dates, i.reminder_sent
+      FROM input i WHERE NOT EXISTS (
+        SELECT 1 FROM tasks t
+        WHERE t.time = i.time
+          AND lower(normalize(btrim(regexp_replace(t.title, '[[:space:]]+', ' ', 'g'))))
+            = lower(normalize(btrim(regexp_replace(i.title, '[[:space:]]+', ' ', 'g'))))
+          AND COALESCE(NULLIF(t.recurrence, ''), 'none') = i.recurrence
+          AND CASE i.recurrence
+            WHEN 'semanal' THEN (
+              SELECT days @> i.recurrence_days::jsonb AND days <@ i.recurrence_days::jsonb
+              FROM (SELECT COALESCE(NULLIF(t.recurrence_days::jsonb, '[]'::jsonb),
+                jsonb_build_array(t.recurrence_day)) AS days) weekly
+            )
+            WHEN 'mensal' THEN t.recurrence_day = i.recurrence_day
+            ELSE t.date = i.date
+          END
+      ) ON CONFLICT (id) DO NOTHING RETURNING *, xmin::text AS version`,
+  ], { isolationLevel: 'ReadCommitted' });
+  return rows.length ? taskFromRow(rows[0]) : undefined;
+}
+
 export function installTaskPersistence(apiRouter: Router, getDb: () => any) {
   // Task reads and writes must use durable storage.
   apiRouter.get("/tasks", async (req, res) => {
     try {
       const sql = getDb();
       if (!sql) return res.status(503).json({ error: 'Banco indisponível' });
-      const rows = await sql`SELECT *,xmin::text AS version FROM tasks`;
+      const tasks = await readTasks(sql);
       res.setHeader('Cache-Control', 'no-store');
-      return res.json(rows.map(taskFromRow));
+      return res.json(tasks);
     } catch (error: any) {
       console.error("Erro ao buscar tarefas:", error);
       return res.status(503).json({ error: 'Não foi possível carregar as tarefas do banco' });
@@ -196,13 +243,7 @@ export function installTaskPersistence(apiRouter: Router, getDb: () => any) {
       }
       const sql = getDb();
       if (!sql) return res.status(503).json({ error: 'Banco indisponível' });
-      const fields = {
-        title: task.title, time: task.time, date: task.date, category: task.category, icon: task.icon,
-        completed: !!task.completed, priority: !!task.priority, notes: task.notes || '',
-        recurrence: task.recurrence || 'none', recurrence_day: task.recurrenceDay || '',
-        recurrence_days: JSON.stringify(task.recurrenceDays || []),
-        completed_dates: JSON.stringify(task.completedDates || []), reminder_sent: !!task.reminderSent
-      };
+      const fields = taskFields(task);
       // No version means create-only. A stale update must never recreate a deleted task.
       const write = versionedWrite('tasks', task.id, fields, fields, task.version ?? null);
       const rows = await sql.query(`

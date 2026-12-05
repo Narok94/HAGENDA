@@ -6,6 +6,8 @@ import { GoogleGenAI, Type } from "@google/genai";
 import { neon } from "@neondatabase/serverless";
 import { installReminders, migrateReminders } from "./_reminders.js";
 import { installAccess } from "./_access.js";
+import { createMcpRouter } from "./_mcp.js";
+import { mcpOAuthMigration } from "./_mcp-oauth.js";
 import { installIntegratedPersistence } from "./_integrated-persistence.js";
 import { installTaskPersistence, installSettingsPersistence, installPersistenceGuard, migrateTaskPersistence } from "./_persistence.js";
 
@@ -20,7 +22,6 @@ if (process.env.NODE_ENV !== "production") {
 }
 
 const app = express();
-app.use(express.json({ limit: "10mb" }));
 
 const apiRouter = express.Router();
 installAccess(apiRouter);
@@ -114,6 +115,24 @@ const ensureDatabase = createDatabaseInitializer(setupDatabase);
 const databaseReady = ensureDatabase();
 // Requests share initialization and can recover after a failed cold start.
 databaseReady.catch(() => {});
+
+const ensureMcpOAuth = createDatabaseInitializer(async () => {
+  const sql = getDb();
+  if (!sql) throw new Error('Banco indisponível');
+  // Serialize DDL across concurrent serverless cold starts.
+  await sql.transaction([
+    sql`SELECT pg_advisory_xact_lock(611574209122::bigint)`,
+    ...mcpOAuthMigration(sql),
+  ]);
+});
+app.use(createMcpRouter(async () => {
+  const sql = getDb();
+  if (!sql) throw new Error('Banco indisponível');
+  await ensureDatabase();
+  await ensureMcpOAuth();
+  return sql;
+}));
+app.use(express.json({ limit: "10mb" }));
 
 // Lazy initialization of Google Gen AI to prevent crashing if the key is missing on startup
 let aiClient: GoogleGenAI | null = null;
