@@ -34,3 +34,24 @@ self.addEventListener('notificationclick', event => {
     return clients.openWindow(url.href);
   })());
 });
+// Quando o navegador/iOS rotaciona ou expira a inscrição push, reinscreve com
+// as mesmas options (inclui a applicationServerKey antiga, já que o SW não tem
+// acesso à VITE_VAPID_PUBLIC_KEY) e reenvia ao servidor, sem precisar abrir o
+// app e clicar em ativar de novo. Falha aqui é silenciosa: a abertura do app
+// também renova a inscrição se a permissão já estiver concedida.
+self.addEventListener('pushsubscriptionchange', event => {
+  event.waitUntil((async () => {
+    try {
+      const subscription = event.newSubscription
+        || await self.registration.pushManager.subscribe(event.oldSubscription?.options || { userVisibleOnly: true });
+      const json = subscription.toJSON();
+      const p256dh = json.keys?.p256dh;
+      const auth = json.keys?.auth;
+      if (!subscription.endpoint || !p256dh || !auth) return;
+      await fetch('/api/subscribe', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ endpoint: subscription.endpoint, p256dh, auth })
+      });
+    } catch { /* Renovação silenciosa na abertura do app cobre a falha. */ }
+  })());
+});

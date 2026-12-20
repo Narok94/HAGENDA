@@ -74,33 +74,6 @@ export default function App() {
   const [pushMessage, setPushMessage] = useState<string>('');
   const [isSubscribed, setIsSubscribed] = useState<boolean>(false);
 
-  // Check initial state
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      if (!('Notification' in window)) {
-        setPushStatus('denied');
-        setPushMessage('Não suportado');
-        return;
-      }
-      if (Notification.permission === 'granted') {
-        setIsSubscribed(true);
-        if ('serviceWorker' in navigator) {
-          navigator.serviceWorker.ready.then(reg => {
-            reg.pushManager.getSubscription().then(sub => {
-              if (sub) {
-                setIsSubscribed(true);
-              } else {
-                setIsSubscribed(false);
-              }
-            }).catch(() => {});
-          });
-        }
-      } else if (Notification.permission === 'denied') {
-        setPushStatus('denied');
-      }
-    }
-  }, []);
-
   function urlBase64ToUint8Array(base64String: string) {
     const cleanStr = base64String.trim().replace(/^["']|["']$/g, '');
     const padding = '='.repeat((4 - (cleanStr.length % 4)) % 4);
@@ -116,6 +89,100 @@ export default function App() {
     }
     return outputArray;
   }
+
+  // Garante SW registrado + inscrição push válida e (re)envia a inscrição ao
+  // servidor. Não pede permissão: quem chama decide (botão pede antes; a
+  // abertura do app só chama se a permissão já estiver concedida). Isso evita
+  // depender de clique diário quando o iOS rotaciona/expira a inscrição ou o
+  // servidor apaga uma inscrição morta (404/410).
+  const ensurePushSubscription = async () => {
+    if (!('serviceWorker' in navigator)) {
+      throw new Error('Service Workers não são suportados por este navegador.');
+    }
+
+    const registration = await navigator.serviceWorker.register('/sw.js');
+    await navigator.serviceWorker.ready;
+
+    let vapidPublicKey = (import.meta as any).env.VITE_VAPID_PUBLIC_KEY;
+    if (!vapidPublicKey || vapidPublicKey === 'undefined' || vapidPublicKey.trim() === '') {
+      throw new Error('A variável VITE_VAPID_PUBLIC_KEY não está definida ou está vazia nas variáveis de ambiente na Vercel.');
+    }
+    vapidPublicKey = vapidPublicKey.trim().replace(/^["']|["']$/g, '');
+
+    let appServerKey: Uint8Array;
+    try {
+      appServerKey = urlBase64ToUint8Array(vapidPublicKey);
+    } catch (err) {
+      throw new Error('Formato da chave VITE_VAPID_PUBLIC_KEY inválido. Certifique-se de que é uma chave Base64URL válida.');
+    }
+    if (appServerKey.length !== 65) {
+      throw new Error(`A chave VITE_VAPID_PUBLIC_KEY é inválida (tamanho decodificado: ${appServerKey.length} bytes; esperado: 65 bytes). Gere um novo par VAPID com npx web-push generate-vapid-keys.`);
+    }
+
+    // Reaproveita a inscrição existente; se ela foi criada com outra chave
+    // VAPID, descarta e reinscreve (subscribe com chave diferente falharia).
+    let subscription = await registration.pushManager.getSubscription();
+    const existingKey = subscription?.options?.applicationServerKey;
+    if (subscription && existingKey) {
+      const existingBytes = new Uint8Array(existingKey as ArrayBuffer);
+      const sameKey = existingBytes.length === appServerKey.length
+        && existingBytes.every((byte, i) => byte === appServerKey[i]);
+      if (!sameKey) {
+        await subscription.unsubscribe().catch(() => {});
+        subscription = null;
+      }
+    }
+    if (!subscription) {
+      subscription = await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: appServerKey
+      });
+    }
+
+    const subscriptionJson = subscription.toJSON();
+    const p256dh = subscriptionJson.keys?.p256dh;
+    const auth = subscriptionJson.keys?.auth;
+    if (!p256dh || !auth) {
+      throw new Error('Não foi possível obter as chaves de criptografia da inscrição.');
+    }
+
+    // Reenvia sempre: o servidor pode ter apagado a inscrição (404/410).
+    const response = await fetch('/api/subscribe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ endpoint: subscription.endpoint, p256dh, auth })
+    });
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}));
+      throw new Error(errorData.error || 'Erro ao enviar a inscrição para o servidor.');
+    }
+
+    return { registration, subscription };
+  };
+
+  // Na abertura: se a permissão já foi concedida, renova silenciosamente.
+  // Sem permissão, nada acontece aqui — o botão continua sendo a ativação.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (!('Notification' in window)) {
+      setPushStatus('denied');
+      setPushMessage('Não suportado');
+      return;
+    }
+    if (Notification.permission === 'denied') {
+      setPushStatus('denied');
+      return;
+    }
+    if (Notification.permission !== 'granted') return;
+    ensurePushSubscription()
+      .then(() => setIsSubscribed(true))
+      .catch(err => {
+        // Falha silenciosa na abertura: sem erro na tela, botão segue disponível.
+        console.warn('Renovação silenciosa das notificações falhou:', err);
+        setIsSubscribed(false);
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleSubscribePush = async () => {
     setPushStatus('loading');
@@ -133,69 +200,7 @@ export default function App() {
         throw new Error('Permissão de notificação negada pelo usuário.');
       }
 
-      // 2. Check service worker
-      if (!('serviceWorker' in navigator)) {
-        throw new Error('Service Workers não são suportados por este navegador.');
-      }
-
-      // Register or get active service worker
-      const registration = await navigator.serviceWorker.register('/sw.js');
-      
-      // Wait for service worker to be ready
-      await navigator.serviceWorker.ready;
-
-      // 3. Get VAPID public key
-      let vapidPublicKey = (import.meta as any).env.VITE_VAPID_PUBLIC_KEY;
-      if (!vapidPublicKey || vapidPublicKey === 'undefined' || vapidPublicKey.trim() === '') {
-        throw new Error('A variável VITE_VAPID_PUBLIC_KEY não está definida ou está vazia nas variáveis de ambiente na Vercel.');
-      }
-      
-      vapidPublicKey = vapidPublicKey.trim().replace(/^["']|["']$/g, '');
-
-      let appServerKey: Uint8Array;
-      try {
-        appServerKey = urlBase64ToUint8Array(vapidPublicKey);
-      } catch (err) {
-        throw new Error('Formato da chave VITE_VAPID_PUBLIC_KEY inválido. Certifique-se de que é uma chave Base64URL válida.');
-      }
-
-      if (appServerKey.length !== 65) {
-        throw new Error(`A chave VITE_VAPID_PUBLIC_KEY é inválida (tamanho decodificado: ${appServerKey.length} bytes; esperado: 65 bytes). Gere um novo par VAPID com npx web-push generate-vapid-keys.`);
-      }
-
-      // 4. Subscribe
-      const subscribeOptions = {
-        userVisibleOnly: true,
-        applicationServerKey: appServerKey
-      };
-
-      const subscription = await registration.pushManager.subscribe(subscribeOptions);
-      const subscriptionJson = subscription.toJSON();
-
-      const p256dh = subscriptionJson.keys?.p256dh;
-      const auth = subscriptionJson.keys?.auth;
-
-      if (!p256dh || !auth) {
-        throw new Error('Não foi possível obter as chaves de criptografia da inscrição.');
-      }
-
-      // 5. Send subscription to the server
-      const response = await fetch('/api/subscribe', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          endpoint: subscription.endpoint,
-          p256dh,
-          auth
-        })
-      });
-
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}));
-        throw new Error(errorData.error || 'Erro ao enviar a inscrição para o servidor.');
-      }
+      const { registration } = await ensurePushSubscription();
 
       setPushStatus('success');
       setIsSubscribed(true);
