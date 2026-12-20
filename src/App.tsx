@@ -315,7 +315,7 @@ export default function App() {
   };
 
   return (
-    <div className={`hagenda-app-shell w-full bg-app-bg flex flex-col font-sans text-text-sub ${activeTab === 'agenda' ? 'reference-agenda-shell' : ''}`}>
+    <div className={`hagenda-app-shell relative w-full bg-app-bg flex flex-col font-sans text-text-sub ${activeTab === 'agenda' ? 'reference-agenda-shell' : ''}`}>
       {/* MAIN CONTENT AREA */}
       <main 
         style={{ paddingTop: 'calc(16px + env(safe-area-inset-top, 0px))' }}
@@ -387,7 +387,8 @@ export default function App() {
         {/* SETTINGS MODAL */}
         <AnimatePresence>
           {isSettingsOpen && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <div className="absolute inset-0 z-50 flex items-center justify-center"
+              style={{ paddingTop: 'calc(16px + env(safe-area-inset-top, 0px))', paddingBottom: 'calc(16px + env(safe-area-inset-bottom, 0px))', paddingLeft: 'calc(16px + env(safe-area-inset-left, 0px))', paddingRight: 'calc(16px + env(safe-area-inset-right, 0px))' }}>
               {/* Backdrop */}
               <motion.div 
                 initial={{ opacity: 0 }}
@@ -403,20 +404,21 @@ export default function App() {
                 animate={{ opacity: 1, scale: 1, y: 0 }}
                 exit={{ opacity: 0, scale: 0.95, y: 16 }}
                 transition={{ type: "spring", duration: 0.35, bounce: 0.15 }}
-                className="bg-white w-full max-w-sm rounded-[24px] shadow-2xl overflow-hidden border border-border-discreet relative z-10"
+                className="bg-white w-full max-w-sm max-h-full flex flex-col rounded-[24px] shadow-2xl overflow-hidden border border-border-discreet relative z-10"
               >
-                <div className="flex justify-between items-center p-6 border-b border-border-discreet bg-[#F3F5FA]">
+                <div className="flex shrink-0 justify-between items-center p-6 border-b border-border-discreet bg-[#F3F5FA]">
                   <h2 className="text-lg font-bold text-[#0E1730] font-display tracking-tight">Configurações</h2>
                   <button 
                     onClick={() => setIsSettingsOpen(false)}
-                    className="w-8 h-8 rounded-full bg-white flex items-center justify-center text-text-sec hover:text-text-sub transition-colors border border-border-discreet"
+                    aria-label="Fechar configurações"
+                    className="w-11 h-11 shrink-0 rounded-full bg-white flex items-center justify-center text-text-sec hover:text-text-sub transition-colors border border-border-discreet"
                   >
                     <X size={16} />
                   </button>
                 </div>
                 
-                <div className="p-6 space-y-6">
-                  <ViewportDiagnostics />
+                <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-6 space-y-6">
+                  {new URLSearchParams(window.location.search).get('debug') === '1' && <ViewportDiagnostics />}
                   {/* Profile Picture */}
                   <div className="flex flex-col items-center gap-3">
                     <div className="relative group cursor-pointer">
