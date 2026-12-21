@@ -55,6 +55,8 @@ export function mcpOAuthMigration(sql: any) {
 
 export async function hasMcpAccess(sql: any, config: NonNullable<ReturnType<typeof oauthConfig>>, bearer: string) {
   if (!tokenPattern.test(bearer)) return false;
+  // Direct owner-key access (API-key style), for clients that cannot complete OAuth redirects.
+  if (secureEqual(bearer, config.ownerSecret)) return true;
   const [grant] = await sql`SELECT 1 FROM mcp_oauth_grants
     WHERE token_hash=${hash(bearer)} AND binding = ANY(${config.bindings})
       AND kind='access' AND expires_at > now()`;
