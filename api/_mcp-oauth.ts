@@ -113,7 +113,11 @@ export function installMcpOAuth(router: Router, getDb: () => Promise<any>) {
       'Referrer-Policy': 'no-referrer',
       'X-Content-Type-Options': 'nosniff',
     });
-    if (req.method === 'POST' && req.get('origin') !== config.origin) return res.sendStatus(403);
+    const requestOrigin = req.get('origin');
+    // Some browsers send Origin: null for this form; the owner secret below is the gate.
+    if (req.method === 'POST' && requestOrigin && requestOrigin !== 'null' && requestOrigin !== config.origin) {
+      return res.sendStatus(403);
+    }
     const client = fields && findClient(fields.client_id, fields.redirect_uri);
     if (!client) return res.status(400).json({ error: 'invalid_request' });
     const binding = config.bindings[CLIENTS.indexOf(client)];
@@ -131,7 +135,8 @@ export function installMcpOAuth(router: Router, getDb: () => Promise<any>) {
     if (fields.response_type !== 'code') return callback('error', 'unsupported_response_type');
     if (fields.scope !== undefined && fields.scope !== SCOPE) return callback('error', 'invalid_scope');
 
-    if (req.method === 'GET') {
+    if (req.method === 'POST' && fields.decision === 'deny') return callback('error', 'access_denied');
+    if (req.method === 'GET' || fields.decision !== 'allow' || typeof fields.owner_secret !== 'string' || !secureEqual(fields.owner_secret, config.ownerSecret)) {
       const inputs = {
         client_id: fields.client_id, redirect_uri: client.redirectUri, response_type: 'code', state,
         resource: config.resource, code_challenge: fields.code_challenge, code_challenge_method: 'S256', scope: SCOPE,
@@ -142,6 +147,7 @@ export function installMcpOAuth(router: Router, getDb: () => Promise<any>) {
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <title>Autorizar ${client.name} no HAGENDA</title><main><h1>Autorizar ${client.name} no HAGENDA</h1>
         <p>Permita ao ${client.name} consultar e cadastrar compromissos na sua agenda.</p>
+        ${req.method === 'POST' ? '<p style="color:#b00020"><strong>Chave incorreta.</strong> Confira a chave cadastrada na Vercel e tente de novo.</p>' : ''}
         <form method="post" action="${authorize}">${Object.entries(inputs).map(([key, value]) =>
           `<input type="hidden" name="${key}" value="${escapeHtml(value)}">`).join('')}
         <label>Chave do proprietário para o MCP <input name="owner_secret" type="password" autocomplete="off"></label>
@@ -149,8 +155,6 @@ export function installMcpOAuth(router: Router, getDb: () => Promise<any>) {
         <button type="submit" name="decision" value="deny">Cancelar</button></form></main></html>`);
     }
 
-    if (fields.decision !== 'allow' || typeof fields.owner_secret !== 'string' ||
-        !secureEqual(fields.owner_secret, config.ownerSecret)) return callback('error', 'access_denied');
     try {
       const sql = await getDb();
       const code = randomToken();

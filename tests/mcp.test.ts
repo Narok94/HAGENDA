@@ -83,10 +83,11 @@ test('OAuth e ferramentas MCP com compromissos fictícios em PostgreSQL em memó
   assert.match(await form.text(), /Autorizar ChatGPT no HAGENDA/);
   assert.equal((await authorize({ redirect_uri: 'https://outro.invalid' })).status, 400);
   assert.equal((await authorize({}, 'https://outro.invalid')).status, 403);
-  assert.equal((await authorize({}, 'null')).status, 403);
-  assert.equal((await authorize({}, null)).status, 403);
+  assert.equal((await authorize({}, 'null')).status, 303);
+  assert.equal((await authorize({}, null)).status, 303);
   const denied = await authorize({ owner_secret: 'X'.repeat(43) });
-  assert.equal(new URL(denied.headers.get('location')!).searchParams.get('error'), 'access_denied');
+  assert.equal(denied.status, 200);
+  assert.match(await denied.text(), /Chave incorreta/);
   const granted = await authorize({});
   const redirect = new URL(granted.headers.get('location')!);
   assert.equal(granted.status, 303);
