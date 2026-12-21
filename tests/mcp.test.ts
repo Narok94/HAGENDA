@@ -110,6 +110,29 @@ test('OAuth e ferramentas MCP com compromissos fictícios em PostgreSQL em memó
   const refresh = await exchange(refreshGrant);
   assert.equal(refresh.status, 200);
   assert.equal((await exchange(refreshGrant)).status, 400);
+  // Muse uses its own client id and fixed callback.
+  const museCallback = 'https://agent.meta.ai/api/hatch/oauth/callback';
+  const museParams = { ...params, client_id: 'muse-client-ficticio', redirect_uri: museCallback };
+  const museForm = await fetch(discovery.authorization_endpoint + '?' + new URLSearchParams(museParams));
+  assert.match(await museForm.text(), /Autorizar Muse no HAGENDA/);
+  const museGranted = await fetch(discovery.authorization_endpoint, {
+    method: 'POST', redirect: 'manual', headers: { Origin: origin },
+    body: new URLSearchParams({ ...museParams, decision: 'allow', owner_secret: owner }),
+  });
+  const museRedirect = new URL(museGranted.headers.get('location')!);
+  assert.equal(museRedirect.origin + museRedirect.pathname, museCallback);
+  const museCode = museRedirect.searchParams.get('code');
+  assert.ok(museCode);
+  const museExchange = (body: Record<string, string>) => fetch(discovery.token_endpoint, {
+    method: 'POST', body: new URLSearchParams({ client_id: museParams.client_id, resource, ...body }),
+  });
+  const museIssued = await (await museExchange({
+    grant_type: 'authorization_code', code: museCode, redirect_uri: museCallback, code_verifier: verifier,
+  })).json();
+  assert.ok(museIssued.access_token);
+  assert.equal((await museExchange({
+    grant_type: 'refresh_token', refresh_token: museIssued.refresh_token,
+  })).status, 200);
   const token = (await refresh.json()).access_token;
   const headers = { Authorization: 'Bearer ' + token };
   const rest = await fetch(origin + '/api/tasks', { headers });
